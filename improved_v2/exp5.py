@@ -26,6 +26,10 @@ JOIN = ("Passage 1 mentions \"{t}\", which passage 2 describes. Write 2 question
         "refer to \"{t}\" only indirectly, never by name, and ask for a short phrase copied from passage 2. "
         "Format each as two lines:\nQ: question\nA: answer")
 
+SWAP = ("Rewrite the question so that it no longer names \"{b}\". Replace that name with a description based on passage 1, and name \"{a}\" in the "
+        "description. The answer must stay the same.\n\nExample\nPassage 1: Jane Doe: Jane Doe is a singer born in Lyon.\nQuestion: Which river flows through Lyon?\n"
+        "Rewritten: Which river flows through the city where Jane Doe was born?\n\nPassage 1: {p}\nQuestion: {q}\nRewritten:")
+
 def parse_qa(t):
     out = []
     for q, a in re.findall(r"Q\d*\s*[:.]\s*(.+?)\s*\n+\s*A\d*\s*[:.]\s*(.+)", t):
@@ -87,6 +91,18 @@ def make_data(lm, P, dev_qs, out, bs, n_facts, say):
     hs = {x["p"]: [set(exp.normalize(x["q"]).split())] for x in held}
     one = [x for x in one if x["p"] not in hs or overlap(x["q"], hs[x["p"]]) < .8]
 
+    # second source of two-passage questions: take a checked question about passage 2 and describe its subject through passage 1
+    facts = {}
+    for x in one:
+        if x["kind"] == "fact" and has(x["q"], bare(title(P[x["p"]]))): facts.setdefault(x["p"], []).append(x)
+    todo = [(i, j, x) for i, j in pairs for x in facts.get(j, [])[:3]]
+    if len(todo) > 4000: todo = random.Random(0).sample(todo, 4000)
+    sw = gen("mem_swap", [chat(lm, "You rewrite questions. Reply with the rewritten question only.", SWAP.format(a=bare(title(P[i])), b=bare(title(P[j])), p=P[i], q=x["q"]))
+                          for i, j, x in todo], 64) if todo else []
+    for (i, j, x), t in zip(todo, sw):
+        q = re.sub(r"^\s*rewritten\s*:\s*", "", t.strip().split("\n")[0], flags=re.I).strip(' "*')
+        if has(q, bare(title(P[i]))) and not has(q, bare(title(P[j]))) and keep(q, x["a"]): two.append(dict(q=q, a=x["a"], p=i, p2=j, kind="swap"))
+
     ex = []
     for n, x in enumerate(one):
         ex.append((lm.prompt(x["q"]), x["a"])); s = fact_sentence(P[x["p"]], x["a"]) or sents(body(P[x["p"]]))[0]
@@ -98,9 +114,9 @@ def make_data(lm, P, dev_qs, out, bs, n_facts, say):
     for p, y in zip(P, w):
         ex.append((about_prompt(lm, title(p)), body(p)))
         if len(y.split()) >= 8: ex.append((about_prompt(lm, title(p)), y.strip()))
-    kinds = {k: sum(x["kind"] == k for x in one + two) for k in ("fact", "reverse", "join")}
+    kinds = {k: sum(x["kind"] == k for x in one + two) for k in ("fact", "reverse", "join", "swap")}
     say(f"Training set: {len(ex)} examples from {len(P)} passages ({kinds['fact']} fact questions, {kinds['reverse']} reversed, "
-        f"{kinds['join']} two-passage, plus passages and rewordings). {near} synthetic questions too close to a real dev question "
+        f"{kinds['join']} + {kinds['swap']} two-passage from {len(pairs)} linked pairs, plus passages and rewordings). {near} synthetic questions too close to a real dev question "
         f"were removed. {len(held)} fact questions are held out.\n")
     json.dump(dict(one=one, two=two, held=held), open(f"{out}/memory_data.json", "w"), indent=1)
     return ex, held

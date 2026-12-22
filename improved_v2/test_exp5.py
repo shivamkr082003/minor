@@ -18,9 +18,10 @@ def data(n):
 class Teacher(exp.LM):
     """Real tiny model for answers; scripted replies where the 3B teacher would write questions."""
     def generate(self, prompts, penalty, bs=16, max_new=24):
-        if "write training questions" not in prompts[0] and "rewrite passages" not in prompts[0]: return super().generate(prompts, penalty, bs, max_new)
+        if not re.search("write training questions|rewrite passages|rewrite questions", prompts[0]): return super().generate(prompts, penalty, bs, max_new)
         out = []
         for p in prompts:
+            if "no longer names" in p: k = re.search(r"about City|names \"City(\d+)", p)[1]; out.append(dict(answer=f"Rewritten: Tell me which river is in the native town of Person{k}?", conf=1.0)); continue
             i = re.search(r"(?:Person|City)(\d+)", p.split("Passage")[1])[1]; person = f"Person{i} was born" in p
             if "needs both" in p or "need both" in p:                                     # one leaks a dev question on purpose
                 t = f"Q: Which river crosses the city where Person{i} was born?\nA: River{i}\n\nQ: Name the river in the birthplace of Person{i}?\nA: River{i}"
@@ -47,6 +48,7 @@ with tempfile.TemporaryDirectory() as d:
     kw = dict(out=d, targets=8, controls=8, n_facts=4, epochs=250, hours=.06, bs=8, max_tok=1500, ds=data(16), encode=encode, make_lm=mk, lr=2e-3)
     b, a, ex, held = exp5.main(**kw)
     assert np.mean([exp.correct(x["answer"], f"River{i}") for i, x in enumerate(a["direct"][:8])]) > .4      # unseen two-fact questions; varies with the seed
+    assert "8 + 8 two-passage" in open(d + "/REPORT_memory.md").read()
     dev = {x["question"] for x in data(16)}
     assert not any(q in p for p, _ in ex for q in dev), "a dev question reached training"
     assert not any(h["q"] in p for p, _ in ex for h in held), "a held-out fact question reached training"
