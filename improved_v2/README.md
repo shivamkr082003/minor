@@ -1,9 +1,10 @@
-# improved_v2: Steps 0-2
+# improved_v2: Steps 0-3
 
 Dev split only (`validation[400:1400]`). The code refuses to load the held-out test split.
 
 - `smart_rag_v2_steps_0_2.ipynb`: run this on Kaggle (GPU T4, Internet on). It writes `exp.py` itself.
 - `exp.py`: all the code. Every arm is cached in `results_v2/`, so a stopped run resumes.
+- `smart_rag_v2_step_3.ipynb`, `exp3.py`, `test_exp3.py`: the same for Step 3 (retrieval), using the 3B model.
 - `test_exp.py`: offline checks with a tiny random model; also needs scipy and scikit-learn.
 
 Output: `results_v2/REPORT.md` with paired 95% bootstrap CIs and exact McNemar tests.
