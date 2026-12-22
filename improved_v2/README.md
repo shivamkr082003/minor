@@ -5,6 +5,7 @@ Dev split only (`validation[400:1400]`). The code refuses to load the held-out t
 - `smart_rag_v2_steps_0_2.ipynb`: run this on Kaggle (GPU T4, Internet on). It writes `exp.py` itself.
 - `exp.py`: all the code. Every arm is cached in `results_v2/`, so a stopped run resumes.
 - `smart_rag_v2_step_3.ipynb`, `exp3.py`, `test_exp3.py`: the same for Step 3 (retrieval), using the 3B model.
+- `smart_rag_v2_step_3b.ipynb`, `exp4.py`, `test_exp4.py`: combined retrieval, then 3B vs 7B and direct vs reasoned answers. Needs two GPUs.
 - `test_exp.py`: offline checks with a tiny random model; also needs scipy and scikit-learn.
 
 Output: `results_v2/REPORT.md` with paired 95% bootstrap CIs and exact McNemar tests.
