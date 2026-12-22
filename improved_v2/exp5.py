@@ -5,6 +5,7 @@ to drop synthetic questions that happen to resemble them, and to score the resul
 """
 import argparse, gc, hashlib, json, math, os, random, re, time
 import numpy as np
+import torch.utils.checkpoint
 import exp, exp3
 from exp4 import final_answer
 
@@ -142,23 +143,36 @@ def train(lm, peft_model, ex, epochs, hours, max_tok, probe, path, lr=LR):
             f = prog()
             if f >= 1: done = True; break
             for g in opt.param_groups: g["lr"] = lr * min(1, (step + 1) / 50) * (.1 + .9 * .5 * (1 + math.cos(math.pi * f)))
-            n = max(len(data[i][0]) + len(data[i][1]) for i in b)
-            ids = torch.full((len(b), n), lm.tok.pad_token_id); lab = torch.full((len(b), n), -100); att = torch.zeros((len(b), n), dtype=torch.long)
-            for r, i in enumerate(b):
-                x, y = data[i]; k = len(x) + len(y); ids[r, :k] = torch.tensor(x + y); lab[r, len(x):k] = torch.tensor(y); att[r, :k] = 1
-            ids, lab, att = ids.to(lm.dev), lab.to(lm.dev), att.to(lm.dev)
-            with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
-                h = base.model(input_ids=ids, attention_mask=att, use_cache=False).last_hidden_state[:, :-1]
-                m = lab[:, 1:] != -100; logits = base.lm_head(h[m])
-            loss = F.cross_entropy(logits.float(), lab[:, 1:][m]); scaler.scale(loss).backward(); scaler.unscale_(opt)
+            total_y = sum(len(data[i][1]) for i in b); losses = {}
+            def back(part):
+                n = max(len(data[i][0]) + len(data[i][1]) for i in part)
+                ids = torch.full((len(part), n), lm.tok.pad_token_id); lab = torch.full((len(part), n), -100); att = torch.zeros((len(part), n), dtype=torch.long)
+                for r, i in enumerate(part):
+                    x, y = data[i]; k = len(x) + len(y); ids[r, :k] = torch.tensor(x + y); lab[r, len(x):k] = torch.tensor(y); att[r, :k] = 1
+                ids, lab, att = ids.to(lm.dev), lab.to(lm.dev), att.to(lm.dev)
+                with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
+                    h = base.model(input_ids=ids, attention_mask=att, use_cache=False).last_hidden_state[:, :-1]
+                    m = lab[:, 1:] != -100; h, y = h[m], lab[:, 1:][m]
+                    # the vocabulary is large, so the loss is computed 512 answer tokens at a time
+                    ce = lambda a, c: F.cross_entropy(base.lm_head(a).float(), c, reduction="sum")
+                    loss = sum(torch.utils.checkpoint.checkpoint(ce, h[c:c + 512], y[c:c + 512], use_reentrant=False) for c in range(0, len(y), 512)) / total_y
+                scaler.scale(loss).backward(); losses[part[0]] = loss.item()
+            def attempt(part):
+                saved = [None if p.grad is None else p.grad.clone() for p in par] if len(part) < len(b) else None
+                try: back(part)
+                except torch.cuda.OutOfMemoryError:       # drop half-written gradients before the retry
+                    for p, v in zip(par, saved or [None] * len(par)): p.grad = v
+                    raise
+            exp.halve_on_oom(torch, attempt, b); scaler.unscale_(opt)
             torch.nn.utils.clip_grad_norm_(par, 1.0); scaler.step(opt); scaler.update(); opt.zero_grad(set_to_none=True)
-            run.append(loss.item()); step += 1
+            run.append(sum(losses.values())); step += 1
             if step % 100 == 0: print(f"step {step}/{total} loss {np.mean(run[-100:]):.3f} {(time.time()-t0)/60:.0f} min", flush=True)
             if marks and prog() >= marks[0]:
                 while marks and prog() >= marks[0]: marks.pop(0)
                 peft_model.eval(); base.gradient_checkpointing_disable(); base.config.use_cache = True
                 curve.append((prog(), step, float(np.mean(run[-100:])), *probe())); peft_model.save_pretrained(path + "_partial")
                 base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False}); base.config.use_cache = False; peft_model.train()
+    if amp: print(f"[memory] peak while training: {torch.cuda.max_memory_allocated() / 2**30:.1f} GB", flush=True)
     peft_model.eval(); base.gradient_checkpointing_disable(); base.config.use_cache = True
     curve.append((1.0, step, float(np.mean(run[-100:])), *probe())); peft_model.save_pretrained(path)
     json.dump(dict(steps=step, planned=total, minutes=(time.time() - t0) / 60, curve=curve), open(path + "/train.json", "w"))
@@ -193,7 +207,7 @@ def main(out="results_v2", model="3B", targets=200, controls=800, n_facts=300, e
         from peft import PeftModel
         pm = PeftModel.from_pretrained(lm.model, path); print("[cached] adapter")
     else:
-        pm = add_lora(lm.model, rank); lm.model = pm.get_base_model()
+        lm.torch.manual_seed(0); pm = add_lora(lm.model, rank); lm.model = pm.get_base_model()
         probe = lambda: (float(ok(lm.generate(pr["facts"], 1.0, bs), fg).mean()), float(ok(lm.generate(pr["direct"][:nt], 1.0, bs), g[:nt]).mean()))
         left = deadline - (time.time() - T0) / 3600 - .75          # keep 45 minutes for the final tests
         train(lm, pm, ex, epochs, max(.001, min(hours, left)), max_tok, probe, path, lr)

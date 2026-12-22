@@ -30,11 +30,23 @@ class Teacher(exp.LM):
             out.append(dict(answer=t, conf=1.0))
         return out
 
+# one training step: the split-batch path gives the same weights as the normal one
+def one_step(limit):
+    lm = exp.LM("t", model=copy.deepcopy(model), tok=tok); torch.manual_seed(0); pm = exp5.add_lora(lm.model, 8); base = lm.model = pm.get_base_model()
+    fwd = base.model.forward
+    def f(*a, **k):
+        if len(k["input_ids"]) > limit and torch.is_grad_enabled(): raise torch.cuda.OutOfMemoryError("test")
+        return fwd(*a, **k)
+    base.model.forward = f; ex = [(lm.prompt(f"Where was Person{i} born?"), f"City{i} " * (1 + i)) for i in range(6)]
+    with tempfile.TemporaryDirectory() as d: exp5.train(lm, pm, ex, 3, 1, 10**5, lambda: (0, 0), d, 1e-3)
+    return [p.detach().clone() for p in pm.parameters() if p.requires_grad]
+assert max(float((a - b).abs().max()) for a, b in zip(one_step(99), one_step(2))) < 1e-4
+
 with tempfile.TemporaryDirectory() as d:
     mk = lambda m: Teacher(m, model=copy.deepcopy(model), tok=tok)
     kw = dict(out=d, targets=8, controls=8, n_facts=4, epochs=250, hours=.06, bs=8, max_tok=1500, ds=data(16), encode=encode, make_lm=mk, lr=2e-3)
     b, a, ex, held = exp5.main(**kw)
-    assert np.mean([exp.correct(x["answer"], f"River{i}") for i, x in enumerate(a["recall"][:8])]) > .7, a["recall"][:8]
+    assert np.mean([exp.correct(x["answer"], f"River{i}") for i, x in enumerate(a["direct"][:8])]) > .4      # unseen two-fact questions; varies with the seed
     dev = {x["question"] for x in data(16)}
     assert not any(q in p for p, _ in ex for q in dev), "a dev question reached training"
     assert not any(h["q"] in p for p, _ in ex for h in held), "a held-out fact question reached training"
@@ -43,6 +55,8 @@ with tempfile.TemporaryDirectory() as d:
     lm = mk("t"); from peft import PeftModel
     path = next(os.path.join(d, x) for x in os.listdir(d) if x.startswith("lora_") and not x.endswith("_partial"))
     lm.model = PeftModel.from_pretrained(lm.model, path).get_base_model().eval()
+    long = [(p, y) for p, y in ex if "\nAnswer: " in y]; r = exp.LM.generate(lm, [p for p, _ in long], 1.0, max_new=150)
+    acc = np.mean([x["answer"] == y for x, (_, y) in zip(r, long)]); print("trained recall answers", acc); assert acc > .9
     short = [(p, y) for p, y in ex if len(y) < 12]; r = exp.LM.generate(lm, [p for p, _ in short], 1.0)
     acc = np.mean([x["answer"] == y for x, (_, y) in zip(r, short)]); print("training recall", acc); assert acc > .9
     t = time.time(); b2, a2, *_ = exp5.main(**kw); assert a2 == a and b2 == b        # adapter and arms are reused

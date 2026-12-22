@@ -1,5 +1,5 @@
 """Smart-RAG v2, Steps 0-2: reproduce, model sweep, yes/no fix. Dev split only."""
-import argparse, hashlib, json, math, os, random, re, string, time
+import argparse, gc, hashlib, json, math, os, random, re, string, time
 from collections import Counter
 import numpy as np
 
@@ -126,6 +126,17 @@ class Retrieval:
 
 def both_gold(qs, hits): return float(np.mean([set(q["gold"]) <= set(h) for q, h in zip(qs, hits)]))
 
+def halve_on_oom(torch, fn, idx):
+    """Run fn on a batch. If the GPU runs out of memory, run the two halves instead."""
+    full = False
+    try: fn(idx)
+    except torch.cuda.OutOfMemoryError:
+        if len(idx) == 1: raise
+        full = True
+    if full:                                              # outside except, so the failed attempt is freed first
+        gc.collect(); torch.cuda.empty_cache(); m = len(idx) // 2; print(f"[memory] splitting a batch of {len(idx)}", flush=True)
+        halve_on_oom(torch, fn, idx[:m]); halve_on_oom(torch, fn, idx[m:])
+
 # ---------------------------------------------------------------- generation (prompts identical to generator.py)
 class LM:
     def __init__(self, name, dtype="float32", model=None, tok=None):
@@ -158,20 +169,26 @@ class LM:
             yield idx, self.tok([prompts[j] for j in idx], return_tensors="pt", padding=True).to(self.dev)
 
     def generate(self, prompts, penalty, bs=16, max_new=24):
+        """Greedy decoding. Keeps one log-probability per token instead of the full vocabulary scores, so long outputs fit."""
         torch, out = self.torch, [None] * len(prompts)
         special = {self.tok.eos_token_id, self.tok.pad_token_id}
+
+        def run(idx):
+            x, lp = self.tok([prompts[j] for j in idx], return_tensors="pt", padding=True).to(self.dev), []
+            def keep(_, scores):                          # runs after the repetition penalty; greedy picks the maximum
+                lp.append(scores.max(-1).values.float() - torch.logsumexp(scores.float(), -1)); return scores
+            seq = self.model.generate(**x, max_new_tokens=max_new, do_sample=False, repetition_penalty=penalty,
+                                      logits_processor=[keep], pad_token_id=self.tok.pad_token_id)
+            ids, P = seq[:, x["input_ids"].shape[1]:].cpu(), torch.stack(lp, 1).cpu()
+            for r, j in enumerate(idx):
+                v = [float(a) for a, t in zip(P[r], ids[r].tolist()) if t not in special]
+                assert all(math.isfinite(a) for a in v), f"non-finite scores from {self.name} in {self.dtype}"
+                out[j] = dict(answer=self.tok.decode(ids[r], skip_special_tokens=True).strip(),
+                              conf=math.exp(sum(v) / len(v)) if v else 0.0)
+
+        order = sorted(range(len(prompts)), key=lambda i: -len(prompts[i]))
         with torch.no_grad():
-            for idx, x in self._batches(prompts, bs):
-                g = self.model.generate(**x, max_new_tokens=max_new, do_sample=False, repetition_penalty=penalty,
-                                        output_scores=True, return_dict_in_generate=True,
-                                        pad_token_id=self.tok.pad_token_id)
-                lp = self.model.compute_transition_scores(g.sequences, g.scores, normalize_logits=True).float().cpu()
-                ids = g.sequences[:, x["input_ids"].shape[1]:].cpu()
-                for r, j in enumerate(idx):
-                    v = [float(a) for a, t in zip(lp[r], ids[r].tolist()) if t not in special]
-                    assert all(math.isfinite(a) for a in v), f"non-finite scores from {self.name} in {self.dtype}"
-                    out[j] = dict(answer=self.tok.decode(ids[r], skip_special_tokens=True).strip(),
-                                  conf=math.exp(sum(v) / len(v)) if v else 0.0)
+            for i in range(0, len(order), bs): halve_on_oom(torch, run, order[i:i + bs])
         return out
 
     def yesno(self, prompts, bs=16):
@@ -264,7 +281,7 @@ def main(out="results_v2", n=None, models=tuple(MODELS), bs=16, ds=None, encode=
             sub = [pro[c][i] for i in yidx]
             P[m, c] = cached(out, f"{m}_{c}_yesno", [lm.name, lm.dtype, "yn", sub], lambda: lm.yesno(sub, bs))
         base_pen = pen if m == models[0] else base_pen
-        lm.model = None; import gc; gc.collect()
+        lm.model = None; gc.collect()
         if lm.torch.cuda.is_available(): lm.torch.cuda.empty_cache()
 
     m0 = models[0]; cl, de, hy = (A[m0, c, base_pen] for c in ("closed", "dense4", "top4"))

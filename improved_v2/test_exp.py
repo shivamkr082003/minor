@@ -64,6 +64,15 @@ off = lm.generate([lm.prompt(q, c) for q, c in Q], 1.0, bs=3)
 assert off != new, "repetition penalty should matter under greedy decoding"
 one = [lm.yesno([lm.prompt(q, c)])[0] for q, c in Q]; assert np.allclose(one, lm.yesno([lm.prompt(q, c) for q, c in Q]), atol=1e-4)
 
+# running out of memory splits the batch and changes nothing
+real, calls = lm.model.generate, []
+def flaky(**k):
+    calls.append(len(k["input_ids"]))
+    if len(k["input_ids"]) > 1: raise torch.cuda.OutOfMemoryError("test")
+    return real(**k)
+lm.model.generate = flaky; split = lm.generate([lm.prompt(q, c) for q, c in Q], 1.0, bs=3); del lm.model.generate
+assert calls[0] == 3 and all(a["answer"] == b["answer"] and abs(a["conf"] - b["conf"]) < 1e-4 for a, b in zip(split, off))
+
 # the held-out split is locked
 try: exp.load_data(1400, 2400, data(1)); raise SystemExit("test split not locked")
 except AssertionError: pass
