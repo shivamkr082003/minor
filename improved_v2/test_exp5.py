@@ -21,10 +21,12 @@ class Teacher(exp.LM):
         if not re.search("write training questions|rewrite passages|rewrite questions", prompts[0]): return super().generate(prompts, penalty, bs, max_new)
         out = []
         for p in prompts:
-            if "no longer names" in p: k = re.search(r"about City|names \"City(\d+)", p)[1]; out.append(dict(answer=f"Rewritten: Tell me which river is in the native town of Person{k}?", conf=1.0)); continue
+            if "no longer names" in p: k = re.search(r"about City|names \"City(\d+)", p)[1]; out.append(dict(answer=f"Rewritten: {'Tell me which river' if 'Kindly' not in p else 'Kindly say what water'} is in the native town of Person{k}?", conf=1.0)); continue
+            if "2 other ways" in p: q = p.split("Question: ")[1].split("<|im_end|>")[0]; out.append(dict(answer=f"1. Please say, {q}\n2. I wonder: {q}", conf=1.0)); continue
             i = re.search(r"(?:Person|City)(\d+)", p.split("Passage")[1])[1]; person = f"Person{i} was born" in p
             if "needs both" in p or "need both" in p:                                     # one leaks a dev question on purpose
                 t = f"Q: Which river crosses the city where Person{i} was born?\nA: River{i}\n\nQ: Name the river in the birthplace of Person{i}?\nA: River{i}"
+            elif "already asked" in p: t = f"Q: Kindly name the hometown on record for Person{i}?\nA: City{i}" if person else f"Q: Kindly give the water that crosses City{i} today?\nA: River{i}"
             elif "whose answer is exactly" in p: t = f"Q: Who was born in the city number {i}?\nA: x" if person else f"Q: What place has the river number {i}?\nA: x"
             elif "Rewrite the passage" in p: t = f"The birthplace of the one called Person{i} is City{i}." if person else f"The river that crosses the place City{i} is River{i}."
             else: t = f"Q: In which place was Person{i} born?\nA: City{i}\n\nQ: What is the birthplace of Person{i}?\nA: City{i}" if person else f"Q: Which river runs through City{i}?\nA: River{i}\n\nQ: What river is in City{i}?\nA: River{i}"
@@ -32,20 +34,21 @@ class Teacher(exp.LM):
         return out
 
 # one training step: the split-batch path gives the same weights as the normal one
-def one_step(limit):
+def one_step(limit, copies=0):
     lm = exp.LM("t", model=copy.deepcopy(model), tok=tok); torch.manual_seed(0); pm = exp5.add_lora(lm.model, 8); base = lm.model = pm.get_base_model()
     fwd = base.model.forward
     def f(*a, **k):
         if len(k["input_ids"]) > limit and torch.is_grad_enabled(): raise torch.cuda.OutOfMemoryError("test")
         return fwd(*a, **k)
     base.model.forward = f; ex = [(lm.prompt(f"Where was Person{i} born?"), f"City{i} " * (1 + i)) for i in range(6)]
-    with tempfile.TemporaryDirectory() as d: exp5.train(lm, pm, ex, 3, 1, 10**5, lambda: (0, 0), d, 1e-3)
+    with tempfile.TemporaryDirectory() as d: exp5.train(lm, pm, ex, 3, 1, 10**5, lambda: (0, 0), d, 1e-3, [exp5.add_lora(copy.deepcopy(model), 8) for _ in range(copies)])
     return [p.detach().clone() for p in pm.parameters() if p.requires_grad]
 assert max(float((a - b).abs().max()) for a, b in zip(one_step(99), one_step(2))) < 1e-4
+assert max(float((a - b).abs().max()) for a, b in zip(one_step(99), one_step(99, copies=1))) < 1e-4      # two GPUs train the same model as one
 
 with tempfile.TemporaryDirectory() as d:
     mk = lambda m: Teacher(m, model=copy.deepcopy(model), tok=tok)
-    kw = dict(out=d, targets=8, controls=8, n_facts=4, epochs=250, hours=.06, bs=8, max_tok=1500, ds=data(16), encode=encode, make_lm=mk, lr=2e-3)
+    kw = dict(out=d, targets=8, controls=8, n_facts=4, epochs=120, hours=.5, bs=8, max_tok=1500, ds=data(16), encode=encode, make_lm=mk, lr=2e-3)
     b, a, ex, held = exp5.main(**kw)
     assert np.mean([exp.correct(x["answer"], f"River{i}") for i, x in enumerate(a["direct"][:8])]) > .4      # unseen two-fact questions; varies with the seed
     assert "8 + 8 two-passage" in open(d + "/REPORT_memory.md").read()
@@ -64,4 +67,20 @@ with tempfile.TemporaryDirectory() as d:
     t = time.time(); b2, a2, *_ = exp5.main(**kw); assert a2 == a and b2 == b        # adapter and arms are reused
     assert "Learning curve" in open(d + "/REPORT_memory.md").read()
     kw.update(out=d + "/t", epochs=10**6, hours=.003); exp5.main(**kw); assert "stopped by the time limit" in open(d + "/t/REPORT_memory.md").read()
+
+# round 2, with a second copy of the model and round 1's output as an input
+W = lambda t: set(exp.Retrieval.tok(t)); ce = lambda Z: [len(W(a) & W(b)) / len(W(b)) for a, b in Z]
+with tempfile.TemporaryDirectory() as d:
+    kw = dict(targets=8, controls=8, n_facts=4, bs=8, max_tok=1500, ds=data(16), encode=encode, make_lm=mk, lr=2e-3, root=d + "/in")
+    exp5.main(out=d + "/in/run/results_v2", epochs=3, hours=.02, **kw)
+    gq = [dict(question=f"Which team did Player{i} join?", titles=[f"Player{i}"]) for i in range(20)] + [dict(question="Overlap?", titles=["City3"])]
+    b, a, ex, held = exp5.main(out=d + "/out/results_v2", epochs=60, hours=.06, round=2, general=gq, ce=ce, devices=["cpu"], **kw)
+    rep = open(d + "/out/results_v2/REPORT_memory.md").read(); print(rep[rep.index("Round 2 adds"):][:420])
+    assert "Round 2 against round 1" in rep and "Step 3 search" in rep and "20 general questions" in rep
+    n1, n2 = map(int, re.search(r"examples: (\d+) more facts, (\d+) more two", rep).groups()); assert n1 >= 10 and n2 >= 4, (n1, n2)
+    for h in held: assert not any("Kindly" in p and exp5.title(data(16)[0]["context"]["title"][0] + ": ") and y == h["a"] and f"{h['q'].split()[-1].rstrip('?')}" in p for p, y in ex), "a held-out fact was re-asked"
+    assert not any(q in p for p, _ in ex for q in dev) and not any(h["q"] in p for p, _ in ex for h in held)
+    assert not any(re.search(r"(Person|City)(8|9|1\d)\b", p + y) for p, y in ex)
+    print("round 2 direct", np.mean([exp.correct(x["answer"], f"River{i}") for i, x in enumerate(a["direct"][:8])]))
+    ident = exp5.main(out=d + "/out/results_v2", epochs=60, hours=.06, round=2, general=gq, ce=ce, devices=["cpu"], **kw); assert ident[1] == a
 print("MEMORY TESTS PASSED")

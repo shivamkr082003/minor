@@ -1,6 +1,7 @@
 """Smart-RAG v2, Steps 0-2: reproduce, model sweep, yes/no fix. Dev split only."""
-import argparse, gc, hashlib, json, math, os, random, re, string, time
+import argparse, copy, gc, hashlib, json, math, os, random, re, string, threading, time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 DEV = (400, 1400)            # validation[400:1400]; test = [1400:2400] is refused in load_data
@@ -151,6 +152,14 @@ class LM:
         if tok.pad_token_id is None: tok.pad_token = tok.eos_token
         self.default_penalty = float(self.model.generation_config.repetition_penalty or 1.0)
 
+    replicas = ()
+
+    def replicate(self, devices=None):
+        """Copies of the model on the other GPUs. generate() shares its batches between them."""
+        if devices is None: devices = [f"cuda:{i}" for i in range(1, self.torch.cuda.device_count())]
+        self.replicas = [copy.deepcopy(self.model).to(d).eval() for d in devices]; gc.collect()
+        if self.torch.cuda.is_available(): self.torch.cuda.empty_cache()
+
     def prompt(self, q, ctx=None):
         if ctx:
             s = ("Answer the question using ONLY the context. "
@@ -173,12 +182,15 @@ class LM:
         torch, out = self.torch, [None] * len(prompts)
         special = {self.tok.eos_token_id, self.tok.pad_token_id}
 
-        def run(idx):
-            x, lp = self.tok([prompts[j] for j in idx], return_tensors="pt", padding=True).to(self.dev), []
+        lock, done, t0 = threading.Lock(), [0, time.time()], time.time()
+
+        def run(idx, model):
+            with lock: x = self.tok([prompts[j] for j in idx], return_tensors="pt", padding=True)
+            x, lp = x.to(next(model.parameters()).device), []
             def keep(_, scores):                          # runs after the repetition penalty; greedy picks the maximum
                 lp.append(scores.max(-1).values.float() - torch.logsumexp(scores.float(), -1)); return scores
-            seq = self.model.generate(**x, max_new_tokens=max_new, do_sample=False, repetition_penalty=penalty,
-                                      logits_processor=[keep], pad_token_id=self.tok.pad_token_id)
+            seq = model.generate(**x, max_new_tokens=max_new, do_sample=False, repetition_penalty=penalty,
+                                 logits_processor=[keep], pad_token_id=self.tok.pad_token_id)
             ids, P = seq[:, x["input_ids"].shape[1]:].cpu(), torch.stack(lp, 1).cpu()
             for r, j in enumerate(idx):
                 v = [float(a) for a, t in zip(P[r], ids[r].tolist()) if t not in special]
@@ -187,8 +199,23 @@ class LM:
                               conf=math.exp(sum(v) / len(v)) if v else 0.0)
 
         order = sorted(range(len(prompts)), key=lambda i: -len(prompts[i]))
-        with torch.no_grad():
-            for i in range(0, len(order), bs): halve_on_oom(torch, run, order[i:i + bs])
+        todo = [order[i:i + bs] for i in range(0, len(order), bs)][::-1]
+
+        def work(model):
+            with torch.no_grad():
+                while True:
+                    with lock:
+                        if not todo: return
+                        idx = todo.pop()
+                    halve_on_oom(torch, lambda part: run(part, model), idx)
+                    with lock:
+                        done[0] += len(idx)
+                        if time.time() - done[1] > 120:
+                            done[1] = time.time(); print(f"    {done[0]}/{len(prompts)} after {(time.time() - t0) / 60:.0f} min", flush=True)
+        if not self.replicas: work(self.model)
+        else:
+            with ThreadPoolExecutor(1 + len(self.replicas)) as pool:
+                for f in [pool.submit(work, m) for m in (self.model, *self.replicas)]: f.result()
         return out
 
     def yesno(self, prompts, bs=16):

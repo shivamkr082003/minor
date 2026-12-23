@@ -8,6 +8,7 @@ Dev split only (`validation[400:1400]`). The code refuses to load the held-out t
 - `smart_rag_v2_step_3b.ipynb`, `exp4.py`, `test_exp4.py`: combined retrieval, then 3B vs 7B and direct vs reasoned answers. Needs two GPUs.
 - `smart_rag_v2_decision.ipynb`, `exp6.py`, `test_exp6.py`: the answer / search / abstain system, tested with evidence available and removed.
 - `smart_rag_v2_memory.ipynb`, `exp5.py`, `test_exp5.py`: LoRA fine-tune that teaches the model a fixed set of passages, tested without retrieval.
+- `smart_rag_v2_memory_round2.ipynb`: `exp5.py --round 2`, with more wordings, more two-passage questions and general questions to limit forgetting. Uses two GPUs.
 - `test_exp.py`: offline checks with a tiny random model; also needs scipy and scikit-learn.
 
 Output: `results_v2/REPORT.md` with paired 95% bootstrap CIs and exact McNemar tests.

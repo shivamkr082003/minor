@@ -64,6 +64,10 @@ off = lm.generate([lm.prompt(q, c) for q, c in Q], 1.0, bs=3)
 assert off != new, "repetition penalty should matter under greedy decoding"
 one = [lm.yesno([lm.prompt(q, c)])[0] for q, c in Q]; assert np.allclose(one, lm.yesno([lm.prompt(q, c) for q, c in Q]), atol=1e-4)
 
+# a second copy of the model gives the same answers
+lm.replicate(["cpu"]); many = [lm.prompt(q, c) for q, c in Q] * 5; two = lm.generate(many, 1.0, bs=2); lm.replicas = ()
+assert all(a["answer"] == b["answer"] and abs(a["conf"] - b["conf"]) < 1e-4 for a, b in zip(two, off * 5))
+
 # running out of memory splits the batch and changes nothing
 real, calls = lm.model.generate, []
 def flaky(**k):
