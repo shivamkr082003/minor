@@ -1,0 +1,20 @@
+{
+ "reader": "original 3B",
+ "features": {
+  "original 3B": "with the 'can't answer' signal",
+  "fine-tuned 3B": "without the 'can't answer' signal"
+ },
+ "penalty": 1.0,
+ "search_cost": 0.05,
+ "calibration": 792,
+ "cutoffs": {
+  "original 3B": [
+   0.7787962752875766,
+   0.453554883054751
+  ],
+  "fine-tuned 3B": [
+   0.5308382417285425,
+   0.5703061710771256
+  ]
+ }
+}

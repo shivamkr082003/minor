@@ -1,2 +1,6 @@
 venv/
 __pycache__/
+results_v2/
+lora_*/
+*adapter*.zip
+.ipynb_checkpoints/

@@ -4,6 +4,8 @@
 
 A retrieval-augmented QA system that decides, for each query, whether to **Answer** directly, **Retrieve** evidence first, or **Abstain** when the evidence is insufficient. It is compared against a Baseline RAG that always retrieves.
 
+> **Version 2:** [`improved_v2/`](improved_v2/) reaches 0.609 accuracy on held-out questions (original baseline: 0.323) and cuts wrong answers from 54.5% to 14.6% when half the evidence is missing. This page describes the original version.
+
 ## How it works
 
 **Baseline RAG:** query → embedding → top-4 cosine retrieval → context → LLM answer (always retrieves).

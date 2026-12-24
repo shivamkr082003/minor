@@ -1,0 +1,10 @@
+torch
+transformers>=4.50
+peft
+accelerate
+sentence-transformers
+datasets
+scikit-learn
+scipy
+numpy
+rank_bm25
