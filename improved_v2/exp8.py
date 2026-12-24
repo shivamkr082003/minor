@@ -3,7 +3,7 @@
 Calibration: dev questions 600-1400, minus any whose evidence the fine-tuned model studied.
 Test: validation[1400:2400]. --rehearse runs the same code on small dev slices and never loads the test split.
 """
-import argparse, gc, glob, json, os, zipfile
+import argparse, gc, json, os, zipfile
 import numpy as np
 import exp, exp3, exp6
 from exp3 import best, uniq, score
@@ -19,15 +19,25 @@ def load_split(lo, hi, final, ds=None):
     return exp.load_data(0, 0, ds)                       # rows are passed in, so only the parsing is reused
 
 def find_adapter(root="/kaggle/input", work="adapter"):
-    ok = lambda p: os.path.exists(os.path.join(os.path.dirname(p), "arm_mem2_facts.json"))
-    d = sorted(os.path.dirname(f) for f in glob.glob(root + "/**/lora_3B_*/adapter_config.json", recursive=True))
-    d = [p for p in d if ok(p)] or [p for p in d if "round2" in p.lower() or "memory2" in p.lower()]
-    if d: return d[0]
-    z = glob.glob(root + "/**/memory2_adapter.zip", recursive=True)
-    if z:
-        zipfile.ZipFile(z[0]).extractall(work); d = glob.glob(work + "/**/adapter_config.json", recursive=True)
-        if d: return os.path.dirname(d[0])
-    raise SystemExit("Round 2 weights not found. Use Add Input to add the output of the round 2 notebook.")
+    """Any folder or zip with LoRA weights will do. Round 2 is recognised by its number of training steps (round 1 had 2802)."""
+    def folders(top):
+        return [d for d, _, f in os.walk(top, followlinks=True) if "adapter_config.json" in f and any(x.startswith("adapter_model") for x in f) and "_partial" not in d and "smoke" not in d]
+    def steps(d):
+        try: return json.load(open(d + "/train.json"))["steps"]
+        except (OSError, KeyError, ValueError): return -1
+    found = folders(root)
+    if not any(steps(d) > 5000 for d in found):
+        for d, _, f in os.walk(root, followlinks=True):
+            for z in f:
+                if z.endswith(".zip") and "adapter" in z: zipfile.ZipFile(os.path.join(d, z)).extractall(os.path.join(work, z[:-4]))
+        found += folders(work)
+    for d in found: print(f"  weights: {d} ({steps(d)} training steps)")
+    good = [d for d in found if steps(d) > 5000]
+    if good: return good[0]
+    print("Inputs attached to this notebook:")
+    seen = [os.path.join(d, x) for d, _, f in os.walk(root, followlinks=True) for x in f]
+    print("\n".join("  " + x for x in seen[:40]) or "  none: nothing has been added with Add Input")
+    raise SystemExit("Round 2 weights not found. " + ("Only round 1 or unknown weights are attached. " if found else "") + "Use Add Input to add the output of the round 2 notebook.")
 
 class Split:
     """Questions, passages and searches of one split. Searches are written by the original model and shared by both readers."""

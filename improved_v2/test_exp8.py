@@ -52,9 +52,19 @@ with tempfile.TemporaryDirectory() as d:
     exp8.main(out=d, rehearse=True, bs=8, encode=encode, make_lm=fake, ce=ce, attach=attach, devices=["cpu"], ds=dict(dev=dev, test=held, studied=20)); assert asked == [(800, 1000, False)]
     assert "REHEARSAL" in open(d + "/REPORT_final_rehearse.md").read()
 
-# adapter lookup prefers round 2
+# adapter lookup: folder, zip, wrong round, nothing
+import zipfile
+def put(d, n):
+    os.makedirs(d); json.dump({}, open(d + "/adapter_config.json", "w")); open(d + "/adapter_model.safetensors", "w").write("x"); json.dump(dict(steps=n), open(d + "/train.json", "w"))
+def fails(root, work):
+    try: exp8.find_adapter(root, work)
+    except SystemExit: return True
 with tempfile.TemporaryDirectory() as d:
-    for r in ("a-round1", "b-other"):
-        os.makedirs(f"{d}/{r}/results_v2/lora_3B_x"); open(f"{d}/{r}/results_v2/lora_3B_x/adapter_config.json", "w").write("{}")
-    open(f"{d}/b-other/results_v2/arm_mem2_facts.json", "w").write("{}"); assert "b-other" in exp8.find_adapter(d)
+    os.makedirs(d + "/in"); assert fails(d + "/in", d + "/w")
+    put(d + "/in/notebooks/me/r1/results_v2/lora_3B_a", 2802); assert fails(d + "/in", d + "/w")
+    put(d + "/z/results_v2/lora_3B_b", 7328); os.makedirs(d + "/in/data")
+    with zipfile.ZipFile(d + "/in/data/memory2_adapter.zip", "w") as z:
+        for f in os.listdir(d + "/z/results_v2/lora_3B_b"): z.write(f"{d}/z/results_v2/lora_3B_b/{f}", f"results_v2/lora_3B_b/{f}")
+    assert exp8.find_adapter(d + "/in", d + "/w").endswith("lora_3B_b")
+    put(d + "/in/any-name/lora_3B_c", 7328); assert exp8.find_adapter(d + "/in", d + "/w2").endswith("lora_3B_c")
 print("FINAL TESTS PASSED")
