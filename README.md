@@ -5,6 +5,8 @@
 A retrieval-augmented QA system that decides, for each query, whether to **Answer** directly, **Retrieve** evidence first, or **Abstain** when the evidence is insufficient. It is compared against a Baseline RAG that always retrieves.
 
 > **Version 2:** [`improved_v2/`](improved_v2/) reaches 0.609 accuracy on held-out questions (original baseline: 0.323) and cuts wrong answers from 54.5% to 14.6% when half the evidence is missing. This page describes the original version.
+>
+> **Version 3:** [`improved_v3/`](improved_v3/) adds a web app, a results dashboard, confidence calibration, a self-consistency test and an evaluation on Natural Questions, TriviaQA and TruthfulQA (code ready, full run pending).
 
 ## How it works
 
@@ -120,4 +122,4 @@ The first run downloads the dataset and models (about 1.2 GB). Everything runs o
 
 ## Authors
 
-Aman Bhaskar,Ayush Singhal and Priyanshu Saharan, Minor Project No. 15, IIIT Ranchi.
+Aman Bhaskar,Ayush Singhal and Priyanshu Saharan, Minor Project No. 15, IIIT Ranchi.# minor
