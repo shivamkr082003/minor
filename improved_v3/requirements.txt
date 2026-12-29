@@ -1,0 +1,13 @@
+torch
+transformers>=4.50
+sentence-transformers
+huggingface_hub
+pyarrow
+scikit-learn
+scipy
+numpy
+pandas
+streamlit>=1.50
+plotly
+matplotlib
+mlx-lm>=0.30; sys_platform == "darwin" and platform_machine == "arm64"
